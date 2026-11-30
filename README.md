@@ -1,5 +1,12 @@
 # go-opentelemetry
 
+## V3 (local development)
+
+Module `github.com/erajayatech/go-opentelemetry/v3` follows the generic
+`go-quote/utils/otelutil` API. See [v3 setup, service attributes, propagation,
+compatibility and known risks](v3/README.md). V1/V2 remain separate modules;
+the instructions below describe V1, not V3. V3 is not released yet.
+
 ## Getting Started
 
 You can find a getting started guide on [opentelemetry.io](https://opentelemetry.io/docs/go/getting-started/).
