@@ -2,19 +2,33 @@
 
 Module: `github.com/erajayatech/go-opentelemetry/v3` (package `otelutil`). Go 1.25+.
 Implementasi generic dari `go-quote master` **84cfaf9c0f3266e3aa9cf3786dec530ed5b4ad34**, `utils/otelutil/{provider,span,http,gorm,redis}.go`.
-Module v1/v2 tetap terpisah dan tidak diubah. V3 belum dirilis/tag/push.
+Module v1/v2 tetap terpisah dan tidak diubah. Baseline release: `v3.0.0-beta.1`.
+Perubahan ini menyiapkan `v3.0.0-beta.2`; **beta.2 belum dirilis**.
+
+## Instalasi release
+
+Pin release yang tersedia, bukan `@latest` yang bisa memilih major lain:
+
+```sh
+go get github.com/erajayatech/go-opentelemetry/v3@v3.0.0-beta.1
+```
+
+Setelah beta.2 benar-benar dipublikasikan, pin `@v3.0.0-beta.2` dan hapus local
+replace: `go mod edit -dropreplace=github.com/erajayatech/go-opentelemetry/v3`.
+Jangan menjalankan perintah upgrade beta.2 sebelum tag tersedia.
 
 ## Instalasi lokal dan startup
 
 Di service pilot, gunakan sibling checkout:
 
 ```sh
-go mod edit -require=github.com/erajayatech/go-opentelemetry/v3@v3.0.0
+go mod edit -require=github.com/erajayatech/go-opentelemetry/v3@v3.0.0-beta.1
 go mod edit -replace=github.com/erajayatech/go-opentelemetry/v3=../go-opentelemetry/v3
 go mod tidy
 ```
 
-`v3.0.0` di sini hanya placeholder local replace, **bukan klaim versi sudah tersedia**.
+Local replace menguji source checkout, **bukan byte release**. Worktree bernama
+`go-opentelemetry-beta2` memerlukan replace `../go-opentelemetry-beta2/v3`.
 Setelah release resmi, hapus replace dan pin tag yang benar. Local replace tidak akan bekerja di CI tanpa checkout sibling.
 
 ```go
@@ -34,18 +48,99 @@ Constructor memasang **global** tracer provider dan propagator W3C TraceContext 
 Jangan panggil constructor per request. Startup/shutdown dimiliki aplikasi.
 `.env` tidak dibaca library: aplikasi bertanggung jawab load environment.
 
-| Environment | Kontrak v3 (sama dengan quote) |
+| Environment | Kontrak v3 beta.2 |
 | --- | --- |
 | `APP_NAME`, `APP_VERSION`, `MODE` | resource `service.name`, `service.version`, `environment`; nilai kosong diterima |
-| `OTEL_EXPORTER` | `jaeger` (OTLP gRPC), `datadog` (OTLP gRPC/HTTP), kosong/tidak dikenal = tanpa exporter |
+| `OTEL_EXPORTER` | `jaeger` (OTLP gRPC), `datadog` (OTLP gRPC/HTTP), kosong = sengaja tanpa exporter; tidak dikenal = warning + tanpa exporter |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | gRPC: `host:port`; HTTP: `http(s)://host:port` atau `host:port`, tanpa path |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | Datadog: tepat `http/protobuf` memilih HTTP, lainnya gRPC |
-| `OTEL_EXPORTER_OTLP_INSECURE` | gRPC: `true` case-insensitive menonaktifkan TLS; default TLS. Tidak menebak endpoint private |
-| `DD_API_KEY` | header Datadog; jangan dicatat di log/attribute |
-| `OTEL_SAMPLE_RATE` | 0..1, default 1; invalid/out-of-range kembali 1; ParentBased mengikuti keputusan parent |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | Datadog: `http/protobuf` memilih HTTP; `grpc`/kosong memilih gRPC. Jaeger hanya `grpc`/kosong |
+| `OTEL_EXPORTER_OTLP_INSECURE` | `true`/`false` case-insensitive atau kosong; gRPC default TLS, `true` memilih plaintext. Tidak menebak endpoint private |
+| `DD_API_KEY` | header Datadog opsional (agent lokal bisa tanpa key); tidak divalidasi sebagai secret; jangan dicatat di log/attribute |
+| `OTEL_SAMPLE_RATE` | 0..1, default 1; invalid/out-of-range/non-finite memberi warning lalu kembali 1; ParentBased mengikuti keputusan parent |
 
-HTTP memakai TLS default, `http://` secara eksplisit memilih plaintext. Flag insecure di atas tidak mengubah HTTP. Endpoint dengan custom path tidak didukung wrapper ini. Transport/exporter menggunakan batching, compression, retry bawaan SDK, bukan retry bisnis.
+HTTP memakai TLS default, `http://` secara eksplisit memilih plaintext. Wrapper memilih TLS HTTP melalui scheme; hindari env SDK lain yang bisa mengoverride transport. Endpoint dengan custom path tidak didukung wrapper ini. Transport/exporter menggunakan batching, compression, retry bawaan SDK, bukan retry bisnis.
 **Tanpa exporter bukan noop total**: provider tetap membuat/record span sesuai sampling, hanya tidak mengirimnya.
+
+## Quickstart tanpa collector atau secret
+
+Dari direktori `v3`:
+
+```sh
+APP_NAME=demo APP_VERSION=local MODE=dev OTEL_EXPORTER= OTEL_SAMPLE_RATE=1 go run ./examples/quickstart
+```
+
+Program membuat satu span sintetis lalu shutdown dengan timeout. Untuk mencoba ekspor lokal, set
+`OTEL_EXPORTER=jaeger OTEL_EXPORTER_OTLP_ENDPOINT=127.0.0.1:4317 OTEL_EXPORTER_OTLP_INSECURE=true`
+dan jalankan collector OTLP gRPC milik sendiri. Tidak perlu kredensial production.
+
+## Fallback konfigurasi dan operasional
+
+Config invalid **tidak membuat startup gagal**. Warning memakai package `log` standar Go
+(default stderr), bukan logger framework tertentu. Aplikasi boleh mengarahkan output log
+standar dengan kebijakan sendiri; library tidak mengganti writer/flags atau error handler global.
+Warning memuat nama field dan fallback, **tidak memuat nilai env, endpoint, API key atau raw SDK error**.
+
+- Exporter/protocol/flag TLS/endpoint invalid: warning, ekspor disabled, aplikasi tetap lanjut.
+  Tidak menebak alamat collector, tidak fallback ke plaintext, tidak memakai backend lain.
+- Endpoint aktif harus host:port valid (1..65535), HTTP boleh scheme http/https;
+  userinfo, path (termasuk trailing slash), query dan fragment (termasuk delimiter `#` kosong) ditolak. Scheme HTTP case-insensitive (`HTTP://` / `HTTPS://` diterima); validator dan builder memakai parser authority/scheme yang sama, tanpa meneruskan URL mentah sebagai host SDK. Tanpa scheme tetap TLS. Endpoint kosong saat
+  exporter aktif juga warning + disabled, bukan otomatis kirim ke localhost.
+- Sampling invalid termasuk NaN/Inf: warning + default **1/100%** seperti beta.1.
+  Ini menjaga behavior lama, bukan batas biaya: bisa meningkatkan volume tracing. ParentBased tetap berlaku.
+- Exporter kosong berarti sengaja disabled dan tidak memberi warning; endpoint tak terpakai diabaikan.
+- Kegagalan inisialisasi exporter SDK: warning generik + disabled, tanpa mencetak SDK error yang mungkin sensitif.
+- Tidak ada reconnect konfigurasi otomatis. Perbaiki env dan restart provider melalui lifecycle aplikasi.
+  Perhatikan warning startup dan buat alert telemetry volume/drop/export error; jangan menganggap aplikasi sehat berarti tracing terkirim.
+
+`ValidateConfigFromEnv() error` adalah preflight opsional tanpa network/mutasi global untuk CI/config checks;
+constructor tidak mengubah error validasi menjadi error startup. Signature constructor dan resource/global
+provider/propagator tetap. Error build resource masih dapat dikembalikan (bukan invalid env di atas).
+Env SDK OTLP lain tetap dapat berpengaruh; uji konfigurasi deployment sebenarnya, jangan log semua env.
+SDK/dependency dapat menulis log sendiri (misalnya endpoint pada diagnostik parsing gRPC);
+jaminan value-free di atas berlaku untuk warning config library ini, bukan semua log SDK.
+Library sengaja tidak mengambil alih logger/error handler SDK global.
+
+## Migrasi beta.1 → beta.2
+
+- **Perubahan signature yang disengaja saat prerelease:** `SetupGORMTracing(*gorm.DB, string, string)`
+  kini mengembalikan `error`. Pemanggilan statement lama tetap compile, tetapi mengabaikan error.
+  Ubah typed function/interface/adapter dari `func(*gorm.DB,string,string)` ke versi `... error` dan
+  tangani error startup sebagai warning. Tidak ada wrapper public tambahan khusus kompatibilitas.
+- `RecordHTTPSuccess` tetap signature lama, tetapi merekam response, bukan memaksa OK:
+  client 4xx/5xx (status >=400) menjadi Error, 1xx/2xx/3xx tetap Unset. Error sebelumnya tidak
+  ditimpa OK. Dashboard/query yang memfilter status OK perlu diperbarui. Tidak mengubah response,
+  retry, timeout atau keputusan business error caller.
+- Tambahkan `InjectHTTPContext(req)` hanya pada tujuan trusted dan pilih salah satu pemilik
+  span client: manual helper atau otelhttp, bukan keduanya.
+- Config typo sekarang terlihat lewat warning; config transport yang dahulu diabaikan/difallback SDK
+  kini dapat menonaktifkan ekspor. Pastikan endpoint, protocol dan TLS valid sebelum upgrade.
+- Parent GORM dipulihkan setelah operasi; wrapped not-found tidak lagi dihitung failure tracing.
+  Tidak ada perubahan DB error asli, transaksi atau idempotency.
+- Service quote/shipping/review belum dimigrasikan di perubahan library ini. Regression compile
+  memakai consumer fixture, bukan klaim seluruh build service tersebut lulus.
+
+## Data yang direkam / privacy
+
+Library tidak membaca `.env`, body HTTP, semua header HTTP, seluruh struct bisnis atau hasil query
+secara otomatis. Yang direkam/dipropagasikan:
+
+| Sumber | Data |
+| --- | --- |
+| Resource | APP_NAME, APP_VERSION, MODE |
+| Span umum | nama direct caller/explicit name, trace/span ID, parent, timing |
+| HTTP manual | method, URL **persis input caller**, nama downstream, status, durasi; error text/event exception |
+| GORM | DB system/name, operasi, Statement.SQL.String(), durasi/rows pada success, error text/event exception |
+| Redis manual | operation, key **persis input**, DB index, durasi/found/success, error text/event exception |
+| Business | arbitrary attributes dan event values yang caller berikan (tipe yang didukung) |
+| Propagasi | traceparent/tracestate dan baggage melalui propagator global; injection sendiri tidak menambah attribute span |
+
+**Service tetap bertanggung jawab sanitasi/allowlist**, bukan library. Hapus token, query/userinfo dari URL,
+mask/hash ID sensitif dan Redis key, hindari SQL literal/PII serta error message mentah. GORM mencatat SQL
+statement bukan interpolasi parameter tambahan, tetapi raw SQL/literal tetap bisa memuat data sensitif.
+Callback GORM tidak menawarkan redaction per-query: bila tidak dapat menjamin SQL aman, jangan pasang
+instrumentasi ini pada DB tersebut; gunakan instrumentasi tersanitasi milik service. Jangan kirim password,
+Authorization, API key, payment/customer data sebagai business attrs/baggage. Batasi baggage ke trust
+boundary dan pantau cardinality/retensi collector. Sanitasi warning config tidak berarti payload tracing tersanitasi.
 
 ## Span dan attribute khusus service
 
@@ -64,7 +159,7 @@ func findShipping(ctx context.Context) error {
 `NewSpan(ctx, args ...string)` memakai arg pertama yang tidak kosong atau caller; arg tambahan diabaikan (kompatibilitas quote).
 Seperti quote, **NewSpan tidak melakukan unwrap Gin**: berikan `c.Request.Context()` agar parenting tidak bergantung pada `ContextWithFallback`.
 Nama instrumentation scope: business `""`, HTTP `http-client`, Redis `redis`, DB `database`.
-API HTTP/Redis/error/business dipertahankan dengan nama, signature, keys, status dan event quote.
+Nama, signature dan keys HTTP/Redis/error/business dipertahankan; **status HTTP berubah** seperti dijelaskan di migrasi beta.2.
 `AddBusinessEvent` mendukung string/int/int64/float64/bool; tipe lain diabaikan.
 
 ### Late attributes
@@ -97,7 +192,7 @@ defer span.End()
 req, err := http.NewRequestWithContext(ctx, http.MethodGet, actualURL, nil)
 if err != nil { otelutil.RecordHTTPError(span, err); return err }
 // Inject hanya ke downstream trusted. Baggage dapat berisi data sensitif.
-otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
+otelutil.InjectHTTPContext(req) // memakai req.Context(), tidak membuat span baru
 start := time.Now()
 res, err := client.Do(req)
 if err != nil { otelutil.RecordHTTPError(span, err); return err }
@@ -106,13 +201,26 @@ otelutil.RecordHTTPSuccess(span, res.StatusCode, time.Since(start))
 ```
 
 `safeURL` adalah URL yang sudah disanitasi service (hapus query/token/userinfo), bukan otomatis redacted library.
-Contoh memakai header injection eksplisit; alternatif gunakan instrumentasi `otelhttp`, jangan membuat duplicate client span.
+Helper hanya menginject propagator global: tidak mengirim request, tidak mengubah context, tidak membuat span.
+Panggil sebelum `client.Do`, bukan setelah header dikirim. Jangan mutasi request yang sedang dikirim.
+Alternatif gunakan `otelhttp.Transport` tanpa `TraceHTTPRequest` manual agar tidak membuat duplicate client span.
+`InjectHTTPContext` aman untuk nil request/header, tetapi tidak menghapus header trace/baggage lama pada context kosong; buat request baru untuk tiap tujuan/trust boundary.
+Client bawaan mengikuti redirect: batasi redirect ke host trusted atau gunakan CheckRedirect untuk membuang header sensitif.
 Custom Go context values tidak menyeberang network. Gunakan baggage hanya untuk allowlist non-secret dan batas trust yang disepakati; jangan menyebar ID checkout lewat baggage secara default.
 Untuk goroutine detached: propagate trace/baggage ke context baru lalu copy snapshot business values secara eksplisit; atur timeout/lifecycle sendiri.
 
 ## GORM / Redis
 
-`SetupGORMTracing(db, "postgresql", dbName)` harus dipanggil sekali saat startup untuk DB yang dipilih; query menggunakan `db.WithContext(ctx)` / transaksi existing `tx.WithContext(ctx)`.
+`SetupGORMTracing(db, "postgresql", dbName) error` harus dipanggil sekali saat startup sebelum DB dipakai concurrent. Tangani error dengan logger aplikasi; jangan menggagalkan startup bisnis hanya karena telemetry:
+
+```go
+if err := otelutil.SetupGORMTracing(db, "postgresql", dbName); err != nil {
+    log.Printf("GORM tracing unavailable: %v", err)
+}
+```
+
+Nil/uninitialized DB dan callback duplikat menghasilkan error; duplicate diperiksa sebelum mutasi. Error Register GORM dibungkus dengan nama callback. Karena GORM menambah callback sebelum compile (bahkan saat gagal), setup menghapus callback gagal lalu seluruh callback telemetry yang sudah dipasang, dalam urutan terbalik; Remove juga mengompilasi ulang processor bisnis. Konflik ordering pada GORM v1.31.1 diuji dengan SQLite nyata: callback bisnis, CRUD, commit/rollback, serta operasi concurrent setelah setup gagal tetap berjalan tanpa telemetry parsial. Error rollback, bila ada, digabung sebagai `rollback callback ...`: kondisi itu bukan fallback aman yang terjamin; aplikasi harus mengisolasi/memulihkan DB sebelum menggunakannya. Setup/rollback bukan transaksi terhadap registrasi plugin concurrent; seluruh registrasi harus selesai sebelum traffic dimulai. Retry hanya setelah penyebab konflik diatasi, bukan retry loop buta. Query tetap memakai `db.WithContext(ctx)` / transaksi existing `tx.WithContext(ctx)`.
+Callback merestore context parent dan membersihkan state setelah End (termasuk error); nested callback pada statement yang sama memakai stack. Statement harus tetap dimiliki operasi sendiri, bukan dipakai concurrent. `errors.Is(err, gorm.ErrRecordNotFound)` termasuk wrapped not-found diperlakukan bukan failure telemetry; error DB asli tidak diubah.
 Callback SELECT/INSERT/UPDATE/DELETE membuat client spans; Raw/Row tidak diinstrumentasi. Fungsi ini tidak membuka transaksi, tidak commit/rollback, dan tidak menambah retry/idempotency.
 Redis helper manual: `TraceRedisOperation`, `RecordRedisSuccess`, `RecordRedisError`; caller melakukan operasi dan `End`.
 
@@ -138,9 +246,9 @@ Import `sharedotel "github.com/erajayatech/go-opentelemetry/v3"`; alias juga pro
 ## Risiko/quirks yang sengaja tidak diam-diam diubah
 
 - URL penuh, Redis key, SQL text, error message dan arbitrary business attributes dapat membocorkan data sensitif. SQL placeholders tidak menjamin semua SQL aman (raw/literal tetap bisa sensitif). Service wajib sanitasi/allowlist; helper tidak melakukan redaction.
-- `RecordHTTPSuccess` memberi status OK bahkan untuk 4xx/5xx bila caller menggunakannya demikian; nil error pada helper error akan panic. Keduanya kompatibilitas quote, bukan validasi baru.
-- GORM callback mengabaikan error registrasi, tidak merestore Statement.Context setelah span berakhir, dan hanya mengecualikan `gorm.ErrRecordNotFound` dengan equality langsung. Reuse statement/nested callback serta wrapped not-found perlu review tersendiri.
-- Exporter tidak dikenal dianggap disabled; typo konfigurasi dapat membuat telemetry hilang tanpa error. Sampling invalid kembali 100% dan constructor mengganti global provider/propagator.
+- Nil error pada helper error masih panic seperti beta.1; panggil hanya bila `err != nil`.
+- Callback GORM hanya mengamati operasi, bukan jaminan hasil commit transaksi. Error/rows/status bisnis tidak diubah.
+- Warning tidak menjamin delivery: collector unreachable bisa baru gagal saat export asinkron. Pantau SDK error handler/collector dan warning startup; constructor bukan healthcheck collector.
 - V3 tidak membawa env/constructor/exporter API v2 (New Relic, multi-exporter, dll). Migrasi dari v2 perlu env baru, bukan sekadar import rename.
 
 ## Verifikasi lokal

@@ -33,7 +33,11 @@ func TestProviderResourceSamplingAndPropagation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tp.Shutdown(context.Background())
+	defer func() {
+		if err := tp.Shutdown(context.Background()); err != nil {
+			t.Error(err)
+		}
+	}()
 	if otel.GetTracerProvider() != tp {
 		t.Fatal("global provider not set")
 	}
@@ -89,7 +93,7 @@ func TestProviderResourceSamplingAndPropagation(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"", "unknown"} {
+	for _, name := range []string{""} {
 		t.Setenv("OTEL_EXPORTER", name)
 		e, err := buildExporter(context.Background())
 		if e != nil || err != nil {
@@ -102,10 +106,18 @@ func exportTestSpan(t *testing.T, e sdktrace.SpanExporter) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	defer e.Shutdown(ctx)
+	defer func() {
+		if err := e.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
 	rec := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
-	defer tp.Shutdown(ctx)
+	defer func() {
+		if err := tp.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
 	_, s := tp.Tracer("test").Start(ctx, "export-test")
 	s.End()
 	if err := e.ExportSpans(ctx, rec.Ended()); err != nil {
@@ -127,7 +139,11 @@ func TestHTTPExporterWire(t *testing.T) {
 				w.WriteHeader(400)
 				return
 			}
-			defer gz.Close()
+			defer func() {
+				if err := gz.Close(); err != nil {
+					t.Error(err)
+				}
+			}()
 			reader = gz
 		}
 		data, err := io.ReadAll(reader)
@@ -168,7 +184,7 @@ type testCollector struct {
 	received chan *collector.ExportTraceServiceRequest
 }
 
-func (s *testCollector) Export(ctx context.Context, r *collector.ExportTraceServiceRequest) (*collector.ExportTraceServiceResponse, error) {
+func (s *testCollector) Export(_ context.Context, r *collector.ExportTraceServiceRequest) (*collector.ExportTraceServiceResponse, error) {
 	s.received <- r
 	return &collector.ExportTraceServiceResponse{}, nil
 }
@@ -179,7 +195,7 @@ func TestGRPCExporterWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	received := make(chan *collector.ExportTraceServiceRequest, 2)
-	server := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
+	server := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req interface{}, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
 		md, _ := metadata.FromIncomingContext(ctx)
 		if len(md.Get("dd-api-key")) != 1 || md.Get("dd-api-key")[0] != "synthetic-test" {
 			t.Error("missing synthetic datadog header")

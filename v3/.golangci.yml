@@ -1,0 +1,21 @@
+version: "2"
+
+run:
+  concurrency: 4
+  timeout: 5m
+
+linters:
+  enable:
+    - revive
+    - unconvert
+  exclusions:
+    presets: []
+
+formatters:
+  enable:
+    - goimports
+
+output:
+  formats:
+    text:
+      print-issued-lines: false

@@ -2,11 +2,13 @@ package otelutil
 
 import (
 	"context"
+	"net/http"
 	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -33,13 +35,30 @@ func TraceHTTPRequest(ctx context.Context, serviceName, method, url string) (con
 	return ctx, span
 }
 
-// RecordHTTPSuccess records a successful HTTP response.
+// InjectHTTPContext injects the configured propagator into an existing request.
+// It uses req.Context(), creates no span and does not send the request. Call only
+// for trusted destinations: the global propagator may include sensitive baggage.
+func InjectHTTPContext(req *http.Request) {
+	if req == nil {
+		return
+	}
+	if req.Header == nil {
+		req.Header = make(http.Header)
+	}
+	otel.GetTextMapPropagator().Inject(req.Context(), propagation.HeaderCarrier(req.Header))
+}
+
+// RecordHTTPSuccess records a received HTTP response (including failure codes).
+// Client 4xx/5xx responses set Error; 1xx/2xx/3xx leave status Unset.
+// It never promotes a span to Ok, so a prior transport error is not overwritten.
 func RecordHTTPSuccess(span trace.Span, statusCode int, duration time.Duration) {
 	span.SetAttributes(
 		httpStatusKey.Int(statusCode),
 		httpDurationKey.Int64(duration.Milliseconds()),
 	)
-	span.SetStatus(codes.Ok, "")
+	if statusCode >= 400 {
+		span.SetStatus(codes.Error, http.StatusText(statusCode))
+	}
 }
 
 // RecordHTTPError records a failed HTTP request.

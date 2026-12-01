@@ -3,8 +3,8 @@ package otelutil
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
-	"strconv"
 	"strings"
 
 	"go.opentelemetry.io/otel"
@@ -17,7 +17,10 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.25.0"
 )
 
-// NewTracerProvider sets up the OpenTelemetry TracerProvider.
+// NewTracerProvider sets up the global OpenTelemetry TracerProvider.
+// Invalid exporter configuration warns through the standard log package and
+// disables export; invalid sampling warns and defaults to 1. Configuration does
+// not fail startup. No configuration values are included in these warnings.
 //
 // Exporter is selected via OTEL_EXPORTER: "jaeger" | "datadog" | "" (disabled).
 //
@@ -33,7 +36,7 @@ import (
 //	OTEL_EXPORTER                  jaeger | datadog | <empty>
 //	OTEL_EXPORTER_OTLP_ENDPOINT    host:port  (gRPC) or http(s)://host:port (HTTP)
 //	OTEL_EXPORTER_OTLP_INSECURE    true → skip TLS; false/unset → use TLS (gRPC only)
-//	OTEL_EXPORTER_OTLP_PROTOCOL    http/protobuf → HTTP exporter; else gRPC (Datadog)
+//	OTEL_EXPORTER_OTLP_PROTOCOL    http/protobuf or grpc/empty (Datadog)
 //	DD_API_KEY                     Datadog API key sent as DD-API-KEY header
 func NewTracerProvider(ctx context.Context) (*sdktrace.TracerProvider, error) {
 	res, err := buildResource(ctx)
@@ -43,7 +46,14 @@ func NewTracerProvider(ctx context.Context) (*sdktrace.TracerProvider, error) {
 
 	exporter, err := buildExporter(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("otelutil: build exporter: %w", err)
+		// Configuration/telemetry must not prevent business startup. Do not
+		// print SDK errors: they can include endpoints or credentials.
+		if configErr := validateExporterConfig(); configErr != nil {
+			log.Printf("otelutil: warning: %v; export disabled; application continues", configErr)
+		} else {
+			log.Printf("otelutil: warning: exporter initialization failed; export disabled; application continues")
+		}
+		exporter = nil
 	}
 
 	opts := []sdktrace.TracerProviderOption{
@@ -80,17 +90,19 @@ func buildResource(ctx context.Context) (*resource.Resource, error) {
 // the upstream caller instead of re-sampling independently.
 // Set OTEL_SAMPLE_RATE=1.0 for local/dev, lower (e.g. 0.1) for production.
 func buildSampler() sdktrace.Sampler {
-	rate := 1.0
-	if v := os.Getenv("OTEL_SAMPLE_RATE"); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 && f <= 1 {
-			rate = f
-		}
+	rate, err := sampleRate()
+	if err != nil {
+		log.Printf("otelutil: warning: %v; using beta.1 default sample rate 1 (100%%)", err)
 	}
 	return sdktrace.ParentBased(sdktrace.TraceIDRatioBased(rate))
 }
 
-// buildExporter returns nil (noop) when OTEL_EXPORTER is empty or unrecognised.
+// buildExporter returns nil when OTEL_EXPORTER is explicitly empty.
+// Invalid configuration is returned to the constructor for a warning + fallback.
 func buildExporter(ctx context.Context) (sdktrace.SpanExporter, error) {
+	if err := validateExporterConfig(); err != nil {
+		return nil, err
+	}
 	backend := strings.ToLower(os.Getenv("OTEL_EXPORTER"))
 	endpoint := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
 
@@ -144,17 +156,13 @@ func buildHTTPExporter(ctx context.Context, endpoint string, headers map[string]
 		otlptracehttp.WithCompression(otlptracehttp.GzipCompression),
 	}
 
-	switch {
-	case strings.HasPrefix(endpoint, "https://"):
-		// strip scheme; SDK adds TLS by default
-		opts = append(opts, otlptracehttp.WithEndpoint(strings.TrimPrefix(endpoint, "https://")))
-	case strings.HasPrefix(endpoint, "http://"):
-		// explicit plain-text (private/internal endpoint)
-		opts = append(opts, otlptracehttp.WithEndpoint(strings.TrimPrefix(endpoint, "http://")))
+	authority, scheme, err := parseExporterEndpoint(endpoint, true)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, otlptracehttp.WithEndpoint(authority))
+	if scheme == "http" {
 		opts = append(opts, otlptracehttp.WithInsecure())
-	default:
-		// no scheme → treat as TLS (public-safe default)
-		opts = append(opts, otlptracehttp.WithEndpoint(endpoint))
 	}
 
 	return otlptracehttp.New(ctx, opts...)

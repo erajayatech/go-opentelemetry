@@ -95,7 +95,7 @@ func TestHTTPRedisBusinessAndLateAttributes(t *testing.T) {
 		t.Fatal("HTTP contract changed")
 	}
 	ha := attributes(h)
-	if ha["http.status_code"] != int64(404) || ha["http.duration_ms"] != int64(12) || ha["shipping.store"] != "TEST" || h.Status().Code != codes.Ok {
+	if ha["http.status_code"] != int64(404) || ha["http.duration_ms"] != int64(12) || ha["shipping.store"] != "TEST" || h.Status().Code != codes.Error {
 		t.Fatalf("HTTP attributes/status: %v %v", ha, h.Status())
 	}
 	if len(h.Events()) != 1 || len(h.Events()[0].Attributes) != 5 {
@@ -117,7 +117,9 @@ func TestGORMRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	SetupGORMTracing(db, "postgresql", "test")
+	if err := SetupGORMTracing(db, "postgresql", "test"); err != nil {
+		t.Fatal(err)
+	}
 	for name, callback := range map[string]func(*gorm.DB){
 		"before_query":  db.Callback().Query().Get("otel:before_query"),
 		"after_query":   db.Callback().Query().Get("otel:after_query"),
