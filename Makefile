@@ -6,6 +6,10 @@ test_command=richgo test ./... $(TEST_ARGS) -v --cover
 lint:
 	golangci-lint run --concurrency 4 --print-issued-lines=false --exclude-use-default=false --enable=revive --enable=goimports  --enable=unconvert --fix
 
+# v3 requires golangci-lint v2.4+ built with Go 1.25+; no automatic fixes.
+GOLANGCI_LINT ?= golangci-lint
+lint-v3:
+	cd v3 && $(GOLANGCI_LINT) run ./...
 
 # to use this, "make changelog version=1.0.4"
 changelog:
@@ -31,4 +35,4 @@ test-only: check-gotest
 
 test: lint test-only
 
-.PHONY: lint changelog check-gotest test-only test
+.PHONY: lint lint-v3 changelog check-gotest test-only test
